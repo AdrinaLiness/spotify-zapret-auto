@@ -330,8 +330,9 @@ $SpotifyListDomains = @(
 
 # --- дополнительные сайты (встроенный список по умолчанию) ---
 # Этих доменов нет в дефолтных списках Flowseal, но с ними сайты работают
-# через zapret (обход DPI). Чтобы задать СВОЙ список - отредактируй файл
-# my_sites.txt рядом со скриптом (он полностью заменяет этот список).
+# через zapret (обход DPI). Свои домены дописывай в файл my_sites.txt
+# my_sites.txt рядом со скриптом ДОБАВЛЯЕТ свои домены к этому списку;
+# строка вида -example.com исключает домен из списка.
 $ExtraListDomainsDefault = @(
     # X (Twitter) + картинки/видео twimg
     'x.com','twitter.com','twimg.com','t.co','twttr.com',
@@ -344,12 +345,18 @@ $ExtraListDomainsDefault = @(
     # LinkedIn
     'linkedin.com','licdn.com',
     # ChatGPT / OpenAI
-    'openai.com','chatgpt.com','oaistatic.com','oaiusercontent.com'
+    'openai.com','chatgpt.com','oaistatic.com','oaiusercontent.com',
+    # TikTok: сайт + API/видео + CDN + веб-статика + legacy-домены
+    'tiktok.com','tiktokv.com','tiktokcdn.com',
+    'tiktokcdn-us.com','tiktokcdn-eu.com',
+    'tiktokd.org','tiktokw.us','ttwstatic.com',
+    'byteoversea.com','muscdn.com','musical.ly','ibyteimg.com'
 )
 
 # my_sites.txt: один домен на строку, строки с # - комментарии.
-# Если файл есть и в нём есть хотя бы один домен - он ЗАМЕНЯЕТ встроенный
-# список (так можно и убрать лишнее, и добавить своё).
+# Файл ДОБАВЛЯЕТ домены к встроенному списку (НЕ заменяет его - новые
+# встроенные сайты приезжают всем даже со старым my_sites.txt).
+# Строка вида -example.com (минус перед доменом) УБИРАЕТ домен из итога.
 $ExtraListDomains = $ExtraListDomainsDefault
 $MySitesFile = $null
 foreach ($cand in @(
@@ -363,17 +370,24 @@ if ($MySitesFile) {
         ForEach-Object { $_.Trim() } |
         Where-Object { $_ -and (-not $_.StartsWith('#')) })
     if ($fromFile.Count -gt 0) {
-        $ExtraListDomains = $fromFile
-        Write-Log ('Доп. сайты взяты из my_sites.txt (' + $MySitesFile + '): ' + $fromFile.Count + ' доменов')
+        $excl = @($fromFile | Where-Object { $_.StartsWith('-') } |
+            ForEach-Object { $_.TrimStart('-').Trim().ToLower() } | Where-Object { $_ })
+        $incl = @($fromFile | Where-Object { -not $_.StartsWith('-') })
+        $ExtraListDomains = @($ExtraListDomainsDefault + $incl |
+            Where-Object { $excl -notcontains $_.ToLower().Trim() })
+        $extraMsg = 'Доп. сайты: встроенный список + my_sites.txt (' + $MySitesFile + '): +' + $incl.Count + ' доменов'
+        if ($excl.Count -gt 0) { $extraMsg += ', -' + $excl.Count + ' исключено' }
+        Write-Log $extraMsg
     }
 }
 
 # Итоговый список (без повторов)
+$ExtraListDomains = @($ExtraListDomains | Select-Object -Unique)
 $AllListDomains = @($SpotifyListDomains + $ExtraListDomains | Select-Object -Unique)
 
 # ================= ЗАПУСК =================
 
-Write-Log '========== Zapret auto-update 1.3 =========='
+Write-Log '========== Zapret auto-update 1.4 =========='
 
 # --- 1. последняя версия на GitHub ---
 $info = Get-LatestRelease
