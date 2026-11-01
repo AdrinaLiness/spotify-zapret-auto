@@ -13,8 +13,12 @@
 #      в Windows: обновление запрета + hosts Spotify + списки);
 #   4) прописывает домены (Spotify + сайты из my_sites.txt) в
 #      lists\list-general-user.txt и обновляет hosts Spotify;
-#   5) запускает general.bat - запрет работает сразу.
-#  Версия пакета: 1.4
+#   5) ставит службу zapret (ровно как service.bat Flowseal): сам
+#      перебирает general-варианты и оставляет тот, что поднялся и
+#      прошёл проверку связи Discord/YouTube; выбранный вариант
+#      пишется в реестр (CurrentStrategy для service.bat);
+#      не вышло - запускает general.bat свёрнутым окном.
+#  Версия пакета: 1.5
 # ============================================================
 param([string]$Root = '', [switch]$NoStart)
 
@@ -126,6 +130,228 @@ function Stop-ForeignWinws([string]$keepDir) {
         }
     }
     return $killed
+}
+
+function Test-TcpConnect([string]$dstHost, [int]$dstPort) {
+    # Быстрая TCP-проверка (только рукопожатие, без TLS)
+    try {
+        $c = New-Object Net.Sockets.TcpClient
+        $ok = $c.ConnectAsync($dstHost, $dstPort).Wait(3000)
+        $c.Close()
+        return ($ok -eq $true)
+    } catch { return $false }
+}
+
+function Get-GameFilterRanges([string]$zapretDir) {
+    # Ровно как у Flowseal (:game_switch_status): фильтр выключен -> порты 12,
+    # включён -> диапазоны из utils\game_filter.enabled
+    $tcp = '12'; $udp = '12'
+    $flag = Join-Path $zapretDir 'utils\game_filter.enabled'
+    if (Test-Path -LiteralPath $flag) {
+        $mode = 'disabled'; $tcpC = ''; $udpC = ''
+        foreach ($ln in [IO.File]::ReadAllLines($flag)) {
+            $t = $ln.Trim()
+            if (-not $t -or $t.StartsWith('#')) { continue }
+            $kv = $t -split '=', 2
+            $k = $kv[0].Trim().ToLower()
+            $v = if ($kv.Count -gt 1) { $kv[1].Trim() } else { '' }
+            if ($k -eq 'mode') { $mode = $v.ToLower() }
+            elseif ($k -eq 'all') { $mode = 'all' }
+            elseif ($k -eq 'udp') { if ($v) { $udpC = $v } else { $mode = 'udp' } }
+            elseif ($k -eq 'tcp') { if ($v) { $tcpC = $v } else { $mode = 'tcp' } }
+        }
+        if ($mode -eq 'all' -or $mode -eq 'tcp') {
+            if ($tcpC -match '^[\d\-,]+$') { $tcp = $tcpC } else { $tcp = '1024-65535' }
+        }
+        if ($mode -eq 'all' -or $mode -eq 'udp') {
+            if ($udpC -match '^[\d\-,]+$') { $udp = $udpC } else { $udp = '1024-65535' }
+        }
+    }
+    return @{ TCP = $tcp; UDP = $udp }
+}
+
+function Convert-BatToServiceArgs([string]$batPath, [string]$zapretDir, $gf) {
+    # Порт парсера service.bat Flowseal (:service_install): всё после первого
+    # winws.exe до конца файла, ^-переносы склеены, кавыченные аргументы
+    # становятся абсолютными, %BIN%/%LISTS%/%GameFilter% раскрываются как
+    # это делал бы cmd в контексте service.bat. Возвращает строку аргументов
+    # для binPath (внутренние кавычки в виде \\") или $null.
+    try { $text = [IO.File]::ReadAllText($batPath, [Text.Encoding]::UTF8) } catch { return $null }
+    $joined = $text -replace ('\^' + "`r`n"), ' ' -replace ('\^' + "`n"), ' '
+    $i = $joined.IndexOf('winws.exe', [StringComparison]::OrdinalIgnoreCase)
+    if ($i -lt 0) { return $null }
+    $i += 'winws.exe'.Length
+    if ($i -lt $joined.Length -and $joined.Substring($i, 1) -eq '"') { $i++ }
+    $tail = $joined.Substring($i)
+
+    $dir = $zapretDir.TrimEnd('\') + '\'
+    $tail = $tail.Replace('%BIN%', ($dir + 'bin\'))
+    $tail = $tail.Replace('%LISTS%', ($dir + 'lists\'))
+    $tail = $tail.Replace('%GameFilterTCP%', [string]$gf.TCP)
+    $tail = $tail.Replace('%GameFilterUDP%', [string]$gf.UDP)
+    if ($tail -match '%[A-Za-z_][A-Za-z0-9_]*%') { return $null }   # неизвестная переменная - не рискуем
+
+    # токены: пробелы вне кавычек (запятые и '=' внутри токенов не режем)
+    $tokens = New-Object 'System.Collections.Generic.List[string]'
+    $sb = New-Object System.Text.StringBuilder
+    $inQ = $false
+    foreach ($ch in $tail.ToCharArray()) {
+        if ($ch -eq '"') { $inQ = -not $inQ; [void]$sb.Append($ch); continue }
+        if (-not $inQ -and [char]::IsWhiteSpace($ch)) {
+            if ($sb.Length -gt 0) { $tokens.Add($sb.ToString()); [void]$sb.Clear() }
+            continue
+        }
+        [void]$sb.Append($ch)
+    }
+    if ($sb.Length -gt 0) { $tokens.Add($sb.ToString()) }
+    if ($tokens.Count -eq 0) { return $null }
+
+    # аргументы, за которыми идёт значение (как в service.bat)
+    $argsWithValue = @('sni', 'host', 'altorder')
+    $out = New-Object 'System.Collections.Generic.List[string]'
+    $mergeargs = 0
+    foreach ($tok in $tokens) {
+        $arg = $tok
+        if ($arg.StartsWith('--') -and $mergeargs -ne 0) { $mergeargs = 0 }
+        if ($arg.StartsWith('"') -and $arg.Length -ge 2) {
+            $inner = $arg.Trim('"')
+            if ($inner.Contains(':')) {
+                $arg = '\"' + $inner + '\"'
+            } elseif ($inner.StartsWith('@')) {
+                $arg = '\"@' + $dir + $inner.Substring(1) + '\"'
+            } else {
+                $arg = '\"' + $dir + $inner + '\"'
+            }
+        }
+        if ($mergeargs -eq 1 -and $out.Count -gt 0) {
+            $out[$out.Count - 1] = $out[$out.Count - 1] + ',' + $arg
+        } elseif ($mergeargs -eq 3 -and $out.Count -gt 0) {
+            $out[$out.Count - 1] = $out[$out.Count - 1] + '=' + $arg
+            $mergeargs = 1
+        } else {
+            $out.Add($arg)
+        }
+        if ($arg.StartsWith('--')) {
+            $mergeargs = 2
+        } elseif ($mergeargs -ge 1) {
+            if ($mergeargs -eq 2) { $mergeargs = 1 }
+            foreach ($x in $argsWithValue) { if ($x -eq $arg.ToLower()) { $mergeargs = 3 } }
+        }
+    }
+    if ($out.Count -eq 0) { return $null }
+    return ($out -join ' ')
+}
+
+function Install-ZapretService([string]$zapretDir) {
+    # Ставит службу zapret так же, как service.bat Flowseal (меню 1):
+    # перебирает general-варианты, пока один не поднимется и не пройдёт
+    # TCP-проверку Discord/YouTube. Вариант пишется в реестр
+    # (HKLM\...\Services\zapret\zapret-discord-youtube) - service.bat
+    # покажет его как CurrentStrategy. Если служба уже была - только
+    # запускает её (настройки пользователя не трогаем).
+    $svcExisting = Get-Service -Name 'zapret' -ErrorAction SilentlyContinue
+    if ($svcExisting) {
+        if ($svcExisting.Status -ne 'Running') {
+            try { Start-Service -Name 'zapret' -ErrorAction Stop } catch { }
+            Start-Sleep -Seconds 3
+        }
+        if ($svcExisting.Status -eq 'Running' -or (Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue).State -eq 'Running') {
+            $prevName = $null
+            try {
+                $prevName = (Get-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue).'zapret-discord-youtube'
+            } catch { }
+            return @{ Ok = $true; Bat = $prevName; Tried = 0; TcpOk = $null; Existing = $true }
+        }
+    }
+
+    $winws = Join-Path $zapretDir 'bin\winws.exe'
+    if (-not (Test-Path -LiteralPath $winws)) {
+        return @{ Ok = $false; Tried = 0; Reason = 'bin\winws.exe не найден'; Existing = $false }
+    }
+
+    # прежняя служба и все winws - стоп (WinDivert может быть только один)
+    if ($svcExisting) {
+        try { Stop-Service -Name 'zapret' -Force -ErrorAction SilentlyContinue } catch { }
+        Start-Sleep -Seconds 1
+        & sc.exe delete zapret | Out-Null
+        Start-Sleep -Seconds 1
+    }
+    Get-Process -Name 'winws' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+
+    $gf = Get-GameFilterRanges $zapretDir
+
+    # кандидаты: bat-ники с winws.exe (наши скрипты - мимо); general.bat
+    # первым, затем natural sort как в service.bat; вариант из реестра -
+    # раньше всех
+    $bats = Get-ChildItem -LiteralPath $zapretDir -Filter '*.bat' -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notmatch '^(service|update|spotify|set_folder|install|run_update|force_update|remove_auto|change_folder)' } |
+        Sort-Object { [regex]::Replace($_.Name, '(\d+)', { $args[0].Value.PadLeft(8, '0') }) }
+    $ordered = New-Object 'System.Collections.Generic.List[object]'
+    $prevName = $null
+    try {
+        $prevName = (Get-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue).'zapret-discord-youtube'
+    } catch { }
+    foreach ($b in $bats) { if ($prevName -and ([IO.Path]::GetFileNameWithoutExtension($b.Name) -eq $prevName)) { $ordered.Add($b) } }
+    foreach ($b in $bats) { if ($b.Name -eq 'general.bat') { $ordered.Add($b) } }
+    foreach ($b in $bats) { if (-not ($ordered -contains $b)) { $ordered.Add($b) } }
+
+    $tried = 0
+    $firstAlive = $null
+    foreach ($b in $ordered) {
+        $argsStr = Convert-BatToServiceArgs $b.FullName $zapretDir $gf
+        if (-not $argsStr) { continue }
+        $tried++
+        $leaf = [IO.Path]::GetFileNameWithoutExtension($b.Name)
+        Write-Host ('  вариант ' + $tried + ': ' + $b.Name + ' ...') -ForegroundColor DarkGray
+        $binPath = '\"' + $winws + '\" ' + $argsStr
+        $created = $false
+        try {
+            New-Service -Name 'zapret' -BinaryPathName $binPath -DisplayName 'zapret' -StartupType Automatic -ErrorAction Stop | Out-Null
+            $created = $true
+        } catch { }
+        if (-not $created) { & sc.exe delete zapret | Out-Null; continue }
+        & sc.exe description zapret 'Zapret DPI bypass software' | Out-Null
+        try {
+            Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -Value $leaf -ErrorAction SilentlyContinue
+        } catch { }
+        try { Start-Service -Name 'zapret' -ErrorAction SilentlyContinue } catch { }
+        Start-Sleep -Seconds 5
+        $alive = $false
+        $st = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
+        if ($st -and $st.State -eq 'Running') {
+            if (Get-Process -Name 'winws' -ErrorAction SilentlyContinue) { $alive = $true }
+        }
+        if ($alive -and (-not $firstAlive)) {
+            $firstAlive = @{ Bat = $leaf; Args = $argsStr }
+        }
+        if ($alive) {
+            $tcpOk = (Test-TcpConnect 'discord.com' 443) -and (Test-TcpConnect 'www.youtube.com' 443)
+            if ($tcpOk) {
+                return @{ Ok = $true; Bat = $leaf; Tried = $tried; TcpOk = $true; Existing = $false }
+            }
+        }
+        # не поднялся / TCP не прошёл - сносим и пробуем следующий вариант
+        try { Stop-Service -Name 'zapret' -Force -ErrorAction SilentlyContinue } catch { }
+        & sc.exe delete zapret | Out-Null
+        Start-Sleep -Seconds 1
+    }
+
+    if ($firstAlive) {
+        # ни один вариант не прошёл TCP - возвращаем первую живую стратегию
+        $binPath = '\"' + $winws + '\" ' + $firstAlive.Args
+        try {
+            New-Service -Name 'zapret' -BinaryPathName $binPath -DisplayName 'zapret' -StartupType Automatic -ErrorAction SilentlyContinue | Out-Null
+            & sc.exe description zapret 'Zapret DPI bypass software' | Out-Null
+            try {
+                Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -Value $firstAlive.Bat -ErrorAction SilentlyContinue
+            } catch { }
+            Start-Service -Name 'zapret' -ErrorAction SilentlyContinue
+        } catch { }
+        Start-Sleep -Seconds 3
+        return @{ Ok = $true; Bat = $firstAlive.Bat; Tried = $tried; TcpOk = $false; Existing = $false }
+    }
+    return @{ Ok = $false; Tried = $tried; Reason = ''; Existing = $false }
 }
 
 function Test-WinwsRunningFrom([string]$dir) {
@@ -334,21 +560,32 @@ if ($taskOk) {
 Write-Host 'Прописываю домены (Spotify + сайты из my_sites.txt) и обновляю hosts Spotify...'
 & $env:ComSpec /d /c call ('"' + (Join-Path $Dest 'run_update.bat') + '"') silent | Out-Null
 
-# ================= 6. СТАРТ ЗАПРЕТА =================
+# ================= 6. СЛУЖБА ЗАПРЕТА (автоподбор лучшего варианта) =================
 
-$svc = Get-Service -Name 'zapret' -ErrorAction SilentlyContinue
-if ($svc -and $svc.Status -eq 'Running') {
-    Write-Host 'Запрет уже работает как служба zapret - запуск bat-ника не нужен.' -ForegroundColor Green
-    Write-Host 'Чтобы он прочитал обновлённый список - перезапусти службу.'
-} elseif (Test-WinwsRunningFrom $ZapretDir) {
+if (Test-WinwsRunningFrom $ZapretDir) {
     Write-Host 'Запрет уже запущен из этой папки (winws.exe работает).' -ForegroundColor Green
-    Write-Host 'Чтобы он прочитал обновлённый список доменов - перезапусти его (закрой окно и запусти general.bat).'
-} else {
-    $killed = Stop-ForeignWinws $ZapretDir
-    if ($killed -gt 0) {
-        Write-Host ('Закрыт winws.exe из другой папки (экземпляров: ' + $killed + ').') -ForegroundColor DarkYellow
-    }
-    if (-not $NoStart) {
+    Write-Host 'Чтобы он прочитал обновлённый список доменов - перезапусти его (закрой окно и запусти general.bat),'
+    Write-Host 'или поставь службу: install_zapret.bat снова (она стартует сама с Windows, без окна).'
+} elseif (-not $NoStart) {
+    Write-Host 'Ставлю службу zapret (проверяю варианты, оставляю лучший)...'
+    $res = Install-ZapretService $ZapretDir
+    if ($res.Ok) {
+        if ($res.Existing) {
+            Write-Host ('Служба zapret уже была настроена - запустил её.' + $(if ($res.Bat) { ' Стратегия: ' + $res.Bat })) -ForegroundColor Green
+        } elseif ($res.TcpOk) {
+            Write-Host ('Служба zapret установлена и работает. Стратегия: ' + $res.Bat + ' (вариантов проверено: ' + $res.Tried + ', связь с Discord/YouTube в порядке).') -ForegroundColor Green
+        } else {
+            Write-Host ('Служба zapret установлена и работает. Стратегия: ' + $res.Bat + ' (вариантов проверено: ' + $res.Tried + ').') -ForegroundColor Green
+            Write-Host 'TCP-проверка Discord/YouTube не прошла (сеть/провайдер) - если сайты не откроются, смени вариант: service.bat -> 1.' -ForegroundColor DarkYellow
+        }
+        Write-Host 'Автозапуск: служба стартует сама с Windows, окна winws не будет.'
+    } else {
+        if ($res.Reason) { Write-Host ('Службу поставить не удалось: ' + $res.Reason) -ForegroundColor Yellow }
+        else { Write-Host ('Служба не поднялась ни на одном из ' + $res.Tried + ' вариантов - запускаю general.bat окном.') -ForegroundColor Yellow }
+        $killed = Stop-ForeignWinws $ZapretDir
+        if ($killed -gt 0) {
+            Write-Host ('Закрыт winws.exe из другой папки (экземпляров: ' + $killed + ').') -ForegroundColor DarkYellow
+        }
         $startBat = Join-Path $ZapretDir 'general.bat'
         if (-not (Test-Path -LiteralPath $startBat)) {
             $gb = Get-ChildItem -LiteralPath $ZapretDir -Filter 'general*.bat' -File -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -357,12 +594,6 @@ if ($svc -and $svc.Status -eq 'Running') {
         if (Test-Path -LiteralPath $startBat) {
             Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'call', ('"' + $startBat + '"')) -WorkingDirectory $ZapretDir -WindowStyle Hidden
             Write-Host ('Запрет запущен (' + (Split-Path $startBat -Leaf) + '), окно winws свернуто.') -ForegroundColor Green
-            Start-Sleep -Seconds 2
-            if (Test-WinwsRunningFrom $ZapretDir) {
-                Write-Host 'Проверка: winws.exe работает.' -ForegroundColor Green
-            } else {
-                Write-Host 'winws.exe не поднялся - запусти general.bat из папки запрета вручную и посмотри сообщение.' -ForegroundColor Yellow
-            }
         } else {
             Write-Host 'general.bat не найден - запусти любой general-вариант из папки запрета вручную.' -ForegroundColor Yellow
         }
@@ -380,8 +611,9 @@ Write-Host ('Сменить папку:      change_folder.bat')
 Write-Host ('Обновить сейчас:    force_update.bat')
 Write-Host ('Убрать автозапуск:  remove_auto_update.bat')
 Write-Host ('Лог:                ' + (Join-Path $StateDir 'zapret_update.log'))
-Write-Host 'Проверь Discord/Spotify/YouTube - если что-то не открылось,'
-Write-Host 'запусти другой general-вариант из папки запрета (ALT, EXP и т.д.).'
+Write-Host 'Проверь Discord/Spotify/YouTube/TikTok - если что-то не открылось,'
+Write-Host 'смени вариант: service.bat в папке запрета (меню 1 - Install Service),'
+Write-Host 'затем install_zapret.bat уже не нужен - служба запомнит выбор.'
 Write-Host ''
 $null = Read-Host 'Enter - выход'
 exit 0

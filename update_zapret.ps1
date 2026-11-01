@@ -387,7 +387,7 @@ $AllListDomains = @($SpotifyListDomains + $ExtraListDomains | Select-Object -Uni
 
 # ================= ЗАПУСК =================
 
-Write-Log '========== Zapret auto-update 1.4 =========='
+Write-Log '========== Zapret auto-update 1.5 =========='
 
 # --- 1. последняя версия на GitHub ---
 $info = Get-LatestRelease

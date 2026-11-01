@@ -5,7 +5,8 @@ rem  Dvoynoy klik -> sam zaprosit prava administratora, skachaet
 rem  posledniy release zapret s GitHub (Flowseal) i postavit ego
 rem  v papku, ukazannuyu v settings.txt (ryadom s etim failom).
 rem  Potom: skripty avtoobnovleniya + zadacha planirovshchika +
-rem  spiski saytov + hosts Spotify + zapusk general.bat.
+rem  spiski saytov + hosts Spotify + ustanovka SLUZHBY zapret s
+rem  avtopodborom luchshego general-varianta (bez okna, start s Windows).
 rem
 rem  KAK POLZOVATSYA:
 rem    1. Vpishi papku ustanovki v settings.txt (odnoy strokoy),
@@ -13,7 +14,7 @@ rem       primer:  C:\Users\Admin\Desktop\Discord
 rem       (esli ne vpisat - postavit v %USERPROFILE%\Desktop\Discord)
 rem    2. Dvoynoy klik po install_zapret.bat -> podtverdi Zapros
 rem       Windows -> zhdii, vse sdelalos samo.
-rem  Nuzhen internet. Versiya paketa: 1.4
+rem  Nuzhen internet. Versiya paketa: 1.5
 rem ================================================================
 setlocal enableextensions
 
