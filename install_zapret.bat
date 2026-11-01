@@ -46,7 +46,7 @@ echo Paket skriptov poluchen.
 :run
 echo.
 echo ===== Ustanovka zapreta, ne zakryvay eto okno... =====
-powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Root "%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Root "%~dp0."
 if errorlevel 1 pause
 endlocal
 exit /b

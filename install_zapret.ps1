@@ -30,6 +30,10 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 }
 
 if (-not $Root) { $Root = $PSScriptRoot }
+# чистим Root от мусора (кавычки/переносы - бывают от хвостового \\ в bat-никах)
+$Root = ($Root -replace '[\r\n\"]', '').Trim()
+if ($Root.Length -gt 3) { $Root = $Root.TrimEnd('\\') }
+if (-not $Root) { $Root = $PSScriptRoot }
 $SettingsFile = Join-Path $Root 'settings.txt'
 
 $RepoApi    = 'https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest'
