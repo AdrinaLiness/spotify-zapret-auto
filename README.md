@@ -82,7 +82,7 @@ byteoversea.com, muscdn.com, musical.ly, ibyteimg.com
 
 | Файл | Назначение |
 | --- | --- |
-| `install_zapret.bat` | **Установить всё с нуля**: скачать последний релиз запрета с GitHub → поставить в папку из `settings.txt` → автозапуск + списки + hosts → запуск `general.bat` |
+| `install_zapret.bat` | **Установить всё с нуля**: скачать последний релиз запрета с GitHub → поставить в папку из `settings.txt` → автозапуск + списки + hosts → службу ставит родной `service.bat` запрета (сам тестирует конфиги и берёт свой Best config) |
 | `install_auto_update.bat` | Установить только автозапуск (если запрет уже стоит сам по себе): найдёт/спросит папку запрета, скопирует скрипты в `_spotify_auto`, создаст задачу планировщика, сделает первый прогон |
 | `run_update.bat` | Проверить/обновить прямо сейчас (сам поднимает права) |
 | `force_update.bat` | Принудительно скачать последний релиз запрета |
@@ -91,6 +91,7 @@ byteoversea.com, muscdn.com, musical.ly, ibyteimg.com
 | `settings.txt` | Путь к папке запрета (одной строкой; можно править блокнотом) |
 | `update_zapret.ps1` | Логика автообновления запрета + перезапуск (запускается bat-ами) |
 | `install_zapret.ps1` | Логика установки «в один клик» (запускается install_zapret.bat) |
+| `service_tests_auto.ps1` | Автонажатие в родном `service.bat`: 12 → 1 → 1 (тесты запрета) → Best config → 1 (Install Service) → номер варианта |
 | `update_spotify_hosts.ps1` | Логика hosts + list-general-user (запускается bat-ами) |
 | `set_folder.ps1` | Логика выбора папки (запускается change_folder.bat) |
 | `my_sites.txt` | Твой список доп. сайтов (редактируется блокнотом) |
@@ -116,6 +117,8 @@ byteoversea.com, muscdn.com, musical.ly, ibyteimg.com
 - Релизы запрета: [Flowseal/zapret-discord-youtube/releases](https://github.com/Flowseal/zapret-discord-youtube/releases)
 
 ## Версии пакета (схема 1.x)
+
+- **1.7** — службу ставит **сам запрет**: прога запускает родной `service.bat` и нажимает 12 (Run Tests) → 1 (Standard tests) → 1 (All configs) — запрет тестирует все конфиги и пишет `Best config: ...`, затем прога жмёт 1 (Install Service) и номер выбранного запретом варианта. Свой подбор батников у проги удалён полностью: её дело — обновление запрета + hosts Spotify + `list-general`. Если автоматика не дошла до конца — `service.bat` откроется окном, доделай руками.
 
 - **1.6** — **проверка вариантов по-настоящему через запрет**: каждый general-вариант тестируется HTTPS-запросом к Discord/YouTube (WinDivert перехватывает весь трафик, значит TLS проходит только на рабочей стратегии) — нерабочий general больше не выбирается; повторный `install_zapret.bat` закрывает оконный `general.bat` и всё равно ставит службу; парсер понимает свои `set`-переменные в bat-никах (ALT и др.).
 
