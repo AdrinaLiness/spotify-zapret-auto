@@ -87,6 +87,7 @@ byteoversea.com, muscdn.com, musical.ly, ibyteimg.com
 | `run_update.bat` | Проверить/обновить прямо сейчас (сам поднимает права) |
 | `force_update.bat` | Принудительно скачать последний релиз запрета |
 | `change_folder.bat` | Указать/сменить папку запрета (пишет `settings.txt`) |
+| `test_cleanup.bat` | **Полный сброс для чистого теста**: удаляет службу zapret, задачу планировщика, winws, папку установки (из `settings.txt`) и состояние в ProgramData — после него `install_zapret.bat` ставит всё заново, как с нуля |
 | `settings.txt` | Путь к папке запрета (одной строкой; можно править блокнотом) |
 | `update_zapret.ps1` | Логика автообновления запрета + перезапуск (запускается bat-ами) |
 | `install_zapret.ps1` | Логика установки «в один клик» (запускается install_zapret.bat) |

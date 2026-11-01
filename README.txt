@@ -48,6 +48,12 @@ change_folder.bat). Если путь не указан - скрипт ищет 
                               (пишет settings.txt).
   settings.txt              — путь к папке запрета (одной строкой,
                               можно править блокнотом).
+  test_cleanup.bat          — ПОЛНЫЙ СБРОС для чистого теста: удаляет
+                              службу zapret, задачу планировщика,
+                              winws, папку установки (из settings.txt)
+                              и ProgramData\SpotifyZapretAuto; после
+                              него install_zapret.bat ставит всё
+                              заново, как с нуля.
   update_zapret.ps1         — логика автообновления запрета + перезапуск
                               (не запускать отдельно).
   update_spotify_hosts.ps1  — логика обновления hosts + списков
