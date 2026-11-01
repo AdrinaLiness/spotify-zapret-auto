@@ -14,7 +14,7 @@ rem       primer:  C:\Users\Admin\Desktop\Discord
 rem       (esli ne vpisat - postavit v %USERPROFILE%\Desktop\Discord)
 rem    2. Dvoynoy klik po install_zapret.bat -> podtverdi Zapros
 rem       Windows -> zhdii, vse sdelalos samo.
-rem  Nuzhen internet. Versiya paketa: 1.5
+rem  Nuzhen internet. Versiya paketa: 1.6
 rem ================================================================
 setlocal enableextensions
 

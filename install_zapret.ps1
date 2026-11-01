@@ -14,11 +14,13 @@
 #   4) прописывает домены (Spotify + сайты из my_sites.txt) в
 #      lists\list-general-user.txt и обновляет hosts Spotify;
 #   5) ставит службу zapret (ровно как service.bat Flowseal): сам
-#      перебирает general-варианты и оставляет тот, что поднялся и
-#      прошёл проверку связи Discord/YouTube; выбранный вариант
-#      пишется в реестр (CurrentStrategy для service.bat);
-#      не вышло - запускает general.bat свёрнутым окном.
-#  Версия пакета: 1.5
+#      перебирает ВСЕ general-варианты и каждый проверяет реальным
+#      HTTPS-запросом через запрет (WinDivert перехватывает весь
+#      трафик системы, значит TLS до Discord/YouTube проходит только
+#      на рабочей стратегии); лучший вариант пишется в реестр
+#      (CurrentStrategy для service.bat); не вышло - запускает
+#      general.bat свёрнутым окном.
+#  Версия пакета: 1.6
 # ============================================================
 param([string]$Root = '', [switch]$NoStart)
 
@@ -185,6 +187,26 @@ function Convert-BatToServiceArgs([string]$batPath, [string]$zapretDir, $gf) {
     $tail = $joined.Substring($i)
 
     $dir = $zapretDir.TrimEnd('\') + '\'
+
+    # свои set VAR=... из самого bat (встречаются в ALT/экспериментальных)
+    $batDir = ([IO.Path]::GetDirectoryName($batPath)).TrimEnd('\') + '\'
+    $setVars = @{}
+    foreach ($m in [regex]::Matches($text, '(?im)^\s*set\s+(.+?)\s*$')) {
+        $body = $m.Groups[1].Value
+        if ($body.StartsWith('"') -and $body.Length -ge 2) { $body = $body.Trim('"') }
+        $eq = $body.IndexOf('=')
+        if ($eq -lt 1) { continue }
+        $name = $body.Substring(0, $eq).Trim().ToUpper()
+        if ($name -notmatch '^[A-Z_][A-Z0-9_]*$') { continue }
+        $v = $body.Substring($eq + 1).Trim()
+        if ($v.StartsWith('"') -and $v.EndsWith('"') -and $v.Length -ge 2) { $v = $v.Trim('"') }
+        $v = $v.Replace('%~dp0', $batDir).Replace('%~d0', [IO.Path]::GetPathRoot($batDir))
+        $setVars[$name] = $v
+    }
+    foreach ($k in @($setVars.Keys)) {
+        $tail = [regex]::Replace($tail, ('%' + [regex]::Escape($k) + '%'), $setVars[$k].Replace('$', '$$'), 'IgnoreCase')
+    }
+
     $tail = $tail.Replace('%BIN%', ($dir + 'bin\'))
     $tail = $tail.Replace('%LISTS%', ($dir + 'lists\'))
     $tail = $tail.Replace('%GameFilterTCP%', [string]$gf.TCP)
@@ -242,6 +264,23 @@ function Convert-BatToServiceArgs([string]$batPath, [string]$zapretDir, $gf) {
     return ($out -join ' ')
 }
 
+function Test-HttpThrough([string]$url) {
+    # Настоящая проверка "через запрет": WinDivert перехватывает ВЕСЬ
+    # трафик системы, поэтому если HTTPS-запрос дошёл до сайта (любой
+    # HTTP-ответ, даже 3xx/4xx) - TLS не порезан DPI и стратегия реально
+    # работает. TCP-рукопожатие так проверять не умеет: оно часто
+    # проходит даже на нерабочем варианте.
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $null = Invoke-WebRequest -Uri $url -Method Get -UseBasicParsing -TimeoutSec 7 -Headers @{ 'User-Agent' = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }
+        return $true
+    } catch {
+        $e = $_.Exception
+        while ($e -and -not $e.Response) { $e = $e.InnerException }
+        return [bool]($e -and $e.Response)
+    }
+}
+
 function Install-ZapretService([string]$zapretDir) {
     # Ставит службу zapret так же, как service.bat Flowseal (меню 1):
     # перебирает general-варианты, пока один не поднимется и не пройдёт
@@ -260,7 +299,7 @@ function Install-ZapretService([string]$zapretDir) {
             try {
                 $prevName = (Get-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Services\zapret' -Name 'zapret-discord-youtube' -ErrorAction SilentlyContinue).'zapret-discord-youtube'
             } catch { }
-            return @{ Ok = $true; Bat = $prevName; Tried = 0; TcpOk = $null; Existing = $true }
+            return @{ Ok = $true; Bat = $prevName; Tried = 0; Check = $null; Existing = $true }
         }
     }
 
@@ -322,13 +361,27 @@ function Install-ZapretService([string]$zapretDir) {
         if ($st -and $st.State -eq 'Running') {
             if (Get-Process -Name 'winws' -ErrorAction SilentlyContinue) { $alive = $true }
         }
+        if (-not $alive) {
+            # второй шанс - winws мог не успеть поднять WinDivert
+            Start-Sleep -Seconds 4
+            $st = Get-CimInstance Win32_Service -Filter "Name='zapret'" -ErrorAction SilentlyContinue
+            if ($st -and $st.State -eq 'Running') {
+                if (Get-Process -Name 'winws' -ErrorAction SilentlyContinue) { $alive = $true }
+            }
+        }
         if ($alive -and (-not $firstAlive)) {
             $firstAlive = @{ Bat = $leaf; Args = $argsStr }
         }
         if ($alive) {
+            # проверка ЧЕРЕЗ ЗАПРЕТ: запросы идут через winws (WinDivert),
+            # значит TLS до сайта проходит только на рабочей стратегии
+            $httpOk = (Test-HttpThrough 'https://discord.com/api/v9/gateway') -or (Test-HttpThrough 'https://www.youtube.com/generate_204')
+            if ($httpOk) {
+                return @{ Ok = $true; Bat = $leaf; Tried = $tried; Check = 'http'; Existing = $false }
+            }
             $tcpOk = (Test-TcpConnect 'discord.com' 443) -and (Test-TcpConnect 'www.youtube.com' 443)
             if ($tcpOk) {
-                return @{ Ok = $true; Bat = $leaf; Tried = $tried; TcpOk = $true; Existing = $false }
+                return @{ Ok = $true; Bat = $leaf; Tried = $tried; Check = 'tcp'; Existing = $false }
             }
         }
         # не поднялся / TCP не прошёл - сносим и пробуем следующий вариант
@@ -349,7 +402,7 @@ function Install-ZapretService([string]$zapretDir) {
             Start-Service -Name 'zapret' -ErrorAction SilentlyContinue
         } catch { }
         Start-Sleep -Seconds 3
-        return @{ Ok = $true; Bat = $firstAlive.Bat; Tried = $tried; TcpOk = $false; Existing = $false }
+        return @{ Ok = $true; Bat = $firstAlive.Bat; Tried = $tried; Check = 'none'; Existing = $false }
     }
     return @{ Ok = $false; Tried = $tried; Reason = ''; Existing = $false }
 }
@@ -563,20 +616,24 @@ Write-Host 'Прописываю домены (Spotify + сайты из my_site
 # ================= 6. СЛУЖБА ЗАПРЕТА (автоподбор лучшего варианта) =================
 
 if (Test-WinwsRunningFrom $ZapretDir) {
-    Write-Host 'Запрет уже запущен из этой папки (winws.exe работает).' -ForegroundColor Green
-    Write-Host 'Чтобы он прочитал обновлённый список доменов - перезапусти его (закрой окно и запусти general.bat),'
-    Write-Host 'или поставь службу: install_zapret.bat снова (она стартует сама с Windows, без окна).'
-} elseif (-not $NoStart) {
-    Write-Host 'Ставлю службу zapret (проверяю варианты, оставляю лучший)...'
+    Write-Host 'Запрет работает из этой папки в ОКНЕ (general.bat) - закрываю его и ставлю службу...'
+    Get-Process -Name 'winws' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 1
+}
+if (-not $NoStart) {
+    Write-Host 'Ставлю службу zapret (перебираю ВСЕ варианты, каждый проверяю реальным запросом через запрет)...'
     $res = Install-ZapretService $ZapretDir
     if ($res.Ok) {
         if ($res.Existing) {
             Write-Host ('Служба zapret уже была настроена - запустил её.' + $(if ($res.Bat) { ' Стратегия: ' + $res.Bat })) -ForegroundColor Green
-        } elseif ($res.TcpOk) {
-            Write-Host ('Служба zapret установлена и работает. Стратегия: ' + $res.Bat + ' (вариантов проверено: ' + $res.Tried + ', связь с Discord/YouTube в порядке).') -ForegroundColor Green
-        } else {
+        } elseif ($res.Check -eq 'http') {
+            Write-Host ('Служба zapret установлена и работает. Стратегия: ' + $res.Bat + ' (вариантов проверено: ' + $res.Tried + ', проверка Discord/YouTube ЧЕРЕЗ ЗАПРЕТ пройдена).') -ForegroundColor Green
+        } elseif ($res.Check -eq 'tcp') {
             Write-Host ('Служба zapret установлена и работает. Стратегия: ' + $res.Bat + ' (вариантов проверено: ' + $res.Tried + ').') -ForegroundColor Green
-            Write-Host 'TCP-проверка Discord/YouTube не прошла (сеть/провайдер) - если сайты не откроются, смени вариант: service.bat -> 1.' -ForegroundColor DarkYellow
+            Write-Host 'HTTPS-проверка не прошла (DNS/провайдер), но связь с Discord/YouTube есть - если что-то не откроется, смени вариант: service.bat -> 1.' -ForegroundColor DarkYellow
+        } else {
+            Write-Host ('Служба zapret установлена. Стратегия: ' + $res.Bat + ' (вариантов проверено: ' + $res.Tried + '), но проверки связи не прошли (сеть/провайдер).') -ForegroundColor DarkYellow
+            Write-Host 'Перебери варианты руками: service.bat -> 1 (например, попробуй ALT).'
         }
         Write-Host 'Автозапуск: служба стартует сама с Windows, окна winws не будет.'
     } else {
