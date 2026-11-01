@@ -1,5 +1,5 @@
 ﻿# ============================================================
-#  Zapret auto-update (Flowseal/zapret-discord-youtube) v4.1
+#  Zapret auto-update (Flowseal/zapret-discord-youtube) 1.3
 #  Запускается планировщиком при входе в Windows (или вручную
 #  через run_update.bat / force_update.bat).
 #  Что делает:
@@ -28,7 +28,10 @@
 #        (сравнение сигнатур dpi-desync-параметров и .bin-фейков);
 #        bat не найден - winws.exe запускается с прежними аргументами;
 #      - zapret не был запущен         -> ничего не стартует сам.
-#  Папка запрета: C:\Users\Admin\Desktop\Discord
+#  ПАПКА ЗАПРЕТА: указывает пользователь - settings.txt рядом со скриптом
+#      (или change_folder.bat). Если не задана - ищется автоматически
+#      (C:\Users\Admin\Desktop\Discord, %USERPROFILE%\Desktop\Discord),
+#      при ручном запуске скрипт спросит путь и сохранит в settings.txt.
 #  Репозиторий:   https://github.com/Flowseal/zapret-discord-youtube
 # ============================================================
 param([switch]$Silent, [switch]$Force)
@@ -43,19 +46,6 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     if (-not $Silent) { $null = Read-Host 'Enter - выход' }
     exit 1
 }
-
-# --- папка запрета ---
-$ZapretDir = 'C:\Users\Admin\Desktop\Discord'
-if (-not (Test-Path -LiteralPath $ZapretDir)) {
-    $alt = Join-Path $env:USERPROFILE 'Desktop\Discord'
-    if (Test-Path -LiteralPath $alt) { $ZapretDir = $alt }
-}
-if (-not (Test-Path -LiteralPath $ZapretDir)) {
-    Write-Host ('Папка запрета не найдена: ' + $ZapretDir) -ForegroundColor Red
-    if (-not $Silent) { $null = Read-Host 'Enter - выход' }
-    exit 1
-}
-$RootPrefix = $ZapretDir.TrimEnd('\') + '\'
 
 # --- состояние (версия + лог) ---
 $StateDir    = Join-Path $env:ProgramData 'SpotifyZapretAuto'
@@ -121,6 +111,74 @@ function Get-LatestRelease {
     } catch { }
     return $null
 }
+
+# --- папка запрета: settings.txt -> автопоиск -> спросить ---
+
+function Test-ZapretDir([string]$p) {
+    # Похоже ли, что это папка запрета (внутри есть что-то характерное)
+    if (-not ($p -and (Test-Path -LiteralPath $p -PathType Container))) { return $false }
+    if (Test-Path -LiteralPath (Join-Path $p 'service.bat')) { return $true }
+    if (Test-Path -LiteralPath (Join-Path $p 'bin\winws.exe')) { return $true }
+    if (Test-Path -LiteralPath (Join-Path $p 'lists\list-general.txt')) { return $true }
+    $gb = Get-ChildItem -LiteralPath $p -Filter 'general*.bat' -File -ErrorAction SilentlyContinue
+    return ($gb.Count -gt 0)
+}
+
+function Read-SettingsPath([string]$file) {
+    # Первый путь из settings.txt (строки с # - комментарии)
+    if (-not (Test-Path -LiteralPath $file)) { return $null }
+    foreach ($line in [IO.File]::ReadAllLines($file)) {
+        $t = $line.Trim()
+        if ($t -and -not $t.StartsWith('#')) { return $t.Trim('"') }
+    }
+    return $null
+}
+
+$ZapretDir = $null
+$SettingsFile = Join-Path $PSScriptRoot 'settings.txt'
+$fromSettings = Read-SettingsPath $SettingsFile
+if ($fromSettings) {
+    if (Test-ZapretDir $fromSettings) {
+        $ZapretDir = $fromSettings
+        Write-Log ('Папка запрета из settings.txt: ' + $ZapretDir)
+    } else {
+        Write-Log ('В settings.txt указан путь, где запрета не видно: ' + $fromSettings) 'Yellow'
+        Write-Log '(исправь settings.txt или запусти change_folder.bat)'
+    }
+}
+if (-not $ZapretDir) {
+    foreach ($d in @('C:\Users\Admin\Desktop\Discord', (Join-Path $env:USERPROFILE 'Desktop\Discord'))) {
+        if (Test-ZapretDir $d) { $ZapretDir = $d; break }
+    }
+    if ($ZapretDir) { Write-Log ('Папка запрета найдена автоматически: ' + $ZapretDir) }
+}
+if (-not $ZapretDir -and -not $Silent) {
+    Write-Host 'Папка запрета не найдена автоматически.' -ForegroundColor Yellow
+    Write-Host 'Подсказка: внутри папки запрета лежат service.bat, general*.bat, bin\winws.exe.'
+    while ($true) {
+        $inp = (Read-Host 'Вставь ПОЛНЫЙ путь к папке запрета (Enter - выход)').Trim().Trim('"')
+        if (-not $inp) { break }
+        if (Test-ZapretDir $inp) {
+            $ZapretDir = $inp
+            try {
+                [IO.File]::WriteAllLines($SettingsFile, @(
+                    '# Путь к папке запрета (zapret-discord-youtube). Менять можно вручную или через change_folder.bat.',
+                    $inp))
+                Write-Host ('Сохранил путь в ' + $SettingsFile) -ForegroundColor Green
+            } catch {
+                Write-Host ('Не удалось сохранить settings.txt: ' + $_.Exception.Message) -ForegroundColor Yellow
+            }
+            break
+        }
+        Write-Host 'В этой папке не видно запрета (нет service.bat / general*.bat / bin\winws.exe / lists). Попробуй ещё раз.' -ForegroundColor Red
+    }
+}
+if (-not $ZapretDir) {
+    Write-Log 'Папка запрета не найдена. Укажи её: change_folder.bat (или впиши путь в settings.txt рядом со скриптом).' 'Yellow'
+    if (-not $Silent) { $null = Read-Host 'Enter - выход' }
+    exit 1
+}
+$RootPrefix = $ZapretDir.TrimEnd('\') + '\'
 
 function Ensure-ManagedLists {
     # Домены Spotify (обложки) и доп. сайты живут в lists\list-general-user.txt:
@@ -203,7 +261,7 @@ function Get-ArgSignature([string]$argsLine) {
         if ($t.Contains('=')) { $val = ($t -split '=', 2)[1] }
         $bins = [regex]::Matches($t, '([^\\/\s"]+\.bin)') | ForEach-Object { $_.Groups[1].Value.ToLower() }
         if ($bins) {
-            # .bin-фейк: и имя параметра, и только имя файла (пути различаются)
+            # .bin-фейк: имя параметра + только имя файла (пути различаются)
             $sig += ($name + '(' + ($bins -join ',') + ')')
             continue
         }
@@ -223,7 +281,7 @@ function Find-BestBat([string]$savedArgs) {
     if (-not $savedSig) { return $null }
     $matches2 = @()
     $bats = Get-ChildItem -LiteralPath $ZapretDir -Filter '*.bat' -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '^service' -and $_.Name -notmatch 'update|spotify' }
+            Where-Object { $_.Name -notmatch '^service' -and $_.Name -notmatch 'update|spotify|set_folder' }
     foreach ($b in $bats) {
         try { $text = [IO.File]::ReadAllText($b.FullName, [Text.Encoding]::UTF8) } catch { continue }
         if ($text -notmatch 'winws\.exe') { continue }
@@ -315,7 +373,7 @@ $AllListDomains = @($SpotifyListDomains + $ExtraListDomains | Select-Object -Uni
 
 # ================= ЗАПУСК =================
 
-Write-Log '========== Zapret auto-update =========='
+Write-Log '========== Zapret auto-update 1.3 =========='
 
 # --- 1. последняя версия на GitHub ---
 $info = Get-LatestRelease
