@@ -1,54 +1,108 @@
 ﻿# ДОПОЛНИТЕЛЬНЫЕ САЙТЫ ДЛЯ ЗАПРЕТА (zapret)
+
 # ============================================================
-# Эти домены дописываются в lists\list-general.txt при каждом запуске
+
+# Эти домены дописываются в lists\list-general-user.txt при каждом запуске
+
 # скрипта - и сайты начинают работать через обход DPI.
+
 #
+
 # ПРАВИЛА:
+
 #   - один домен на строку (без https://, просто example.com);
+
 #   - строки с # в начале - комментарии, не учитываются;
+
 #   - этот файл ПОЛНОСТЬЮ заменяет встроенный список скрипта:
+
 #     хочешь убрать какой-то сайт - удали его строку,
+
 #     хочешь добавить свой - допиши домен;
+
 #   - zapret читает список заново только после перезапуска
+
 #     (перезапусти свой general-вариант, либо перезайди в Windows);
+
 #   - этот файл используется из папки _spotify_auto в папке запрета
+
 #     (C:\Users\Admin\Desktop\Discord\_spotify_auto\my_sites.txt).
+
 #
+
 # Работает не каждый заблокированный сайт и не с каждым вариантом
+
 # запрета: если сайт не открылся - попробуй другой general-вариант.
+
 # ============================================================
+
+
 
 # --- X (Twitter) ---
+
 x.com
+
 twitter.com
+
 twimg.com
+
 t.co
+
 twttr.com
 
+
+
 # --- Instagram / Facebook / Threads / WhatsApp ---
+
 instagram.com
+
 cdninstagram.com
+
 fbcdn.net
+
 facebook.com
+
 fb.com
+
 threads.net
+
 whatsapp.com
+
 whatsapp.net
 
+
+
 # --- Reddit ---
+
 reddit.com
+
 redditstatic.com
+
 redd.it
+
 redditmedia.com
 
+
+
 # --- LinkedIn ---
+
 linkedin.com
+
 licdn.com
 
+
+
 # --- ChatGPT / OpenAI ---
+
 openai.com
+
 chatgpt.com
+
 oaistatic.com
+
 oaiusercontent.com
 
+
+
 # --- свои домены добавляй ниже ---
+

@@ -1,5 +1,5 @@
 ﻿# ============================================================
-#  Zapret auto-update (Flowseal/zapret-discord-youtube) v4
+#  Zapret auto-update (Flowseal/zapret-discord-youtube) v4.1
 #  Запускается планировщиком при входе в Windows (или вручную
 #  через run_update.bat / force_update.bat).
 #  Что делает:
@@ -7,16 +7,27 @@
 #   2) сравнивает с сохранённой версией (%ProgramData%\SpotifyZapretAuto);
 #      ПЕРВЫЙ запуск - только сохраняет текущую версию, ничего не качает;
 #   3) если вышел новый релиз (-Force - обновить без условия):
-#      - останавливает службу zapret и/или winws.exe,
-#      - скачивает zip релиза,
-#      - копирует файлы С ЗАМЕНОЙ в папку запрета (robocopy /E -
-#        ничего лишнего не удаляет: твои скрипты и настройки остаются),
-#      - запускает zapret обратно (служба или winws с теми же аргументами);
-#   4) при каждом запуске дописывает в lists\list-general.txt:
-#      - домены Spotify (чтобы грузились обложки альбомов и синглов),
-#      - дополнительные сайты (X/Twitter, Instagram и др., которых нет
-#        в дефолтных списках запрета) - список берётся из my_sites.txt
-#        рядом со скриптом, его можно править под себя.
+#      - СНАЧАЛА скачивает и распаковывает zip во временную папку
+#        (запрет всё ещё работает - время простоя минимально);
+#      - потом останавливает службу zapret и/или winws.exe -
+#        иначе Windows НЕ ДАСТ заменить файлы запущенного запрета;
+#      - копирует файлы С ЗАМЕНОЙ (robocopy /E - ничего лишнего
+#        не удаляет: твои скрипты и настройки остаются);
+#      - запускает zapret обратно (см. "КАК ЗАПУСКАЕТСЯ ОБРАТНО").
+#   4) при каждом запуске управляет списками доменов:
+#      - Spotify (обложки) и доп. сайты (X/Twitter и др. из my_sites.txt)
+#        пишет в lists\list-general-user.txt - официальный пользовательский
+#        список: его читают ВСЕ варианты bat-ников и служба, и он НЕ
+#        перезаписывается обновлением (файла нет в релизе);
+#      - наш старый авто-блок из list-general.txt (v3-v4) переносит туда же.
+#  КАК ЗАПУСКАЕТСЯ zapret ПОСЛЕ ОБНОВЛЕНИЯ:
+#      - была служба zapret            -> запускается служба;
+#      - был winws.exe из bat-ника     -> стандартный тест через
+#        "service.bat status_zapret", затем запускается САМЫЙ ПОДХОДЯЩИЙ
+#        bat-ник - стратегия определяется по прежним аргументам winws.exe
+#        (сравнение сигнатур dpi-desync-параметров и .bin-фейков);
+#        bat не найден - winws.exe запускается с прежними аргументами;
+#      - zapret не был запущен         -> ничего не стартует сам.
 #  Папка запрета: C:\Users\Admin\Desktop\Discord
 #  Репозиторий:   https://github.com/Flowseal/zapret-discord-youtube
 # ============================================================
@@ -111,38 +122,145 @@ function Get-LatestRelease {
     return $null
 }
 
-function Ensure-CustomList {
-    # list-general.txt zapret-а: Spotify + доп. сайты, чтобы DPI их не резал
-    $listFile = Join-Path $ZapretDir 'lists\list-general.txt'
-    if (-not (Test-Path -LiteralPath $listFile)) {
-        Write-Log ('list-general.txt не найден: ' + $listFile) 'DarkYellow'
+function Ensure-ManagedLists {
+    # Домены Spotify (обложки) и доп. сайты живут в lists\list-general-user.txt:
+    #  - этот файл читают ВСЕ варианты bat-ников и служба (--hostlist);
+    #  - его НЕТ в релизе, поэтому обновление запрета (robocopy) его не затирает;
+    #  - а вот list-general.txt из релиза перезаписывается при каждом обновлении.
+    # Заодно переносим туда наш старый авто-блок из list-general.txt (v3-v4).
+    $listsDir = Join-Path $ZapretDir 'lists'
+    if (-not (Test-Path -LiteralPath $listsDir)) {
+        Write-Log ('Папка lists не найдена: ' + $listsDir) 'DarkYellow'
         return
     }
-    $existing = [IO.File]::ReadAllLines($listFile)
-    $missing  = @()
-    foreach ($dom in $AllListDomains) {
-        $present = $false
-        foreach ($l in $existing) {
-            if ($l.Trim().ToLower() -eq $dom.ToLower()) { $present = $true; break }
+
+    # 1) миграция: убрать из list-general.txt наш старый блок (домены уедут в user-список)
+    $oldList = Join-Path $listsDir 'list-general.txt'
+    if (Test-Path -LiteralPath $oldList) {
+        $oldLines = [IO.File]::ReadAllLines($oldList)
+        $idx = -1
+        for ($i = 0; $i -lt $oldLines.Count; $i++) {
+            if ($oldLines[$i].TrimStart().StartsWith('# --- added by spotify_zapret_auto')) { $idx = $i; break }
         }
-        if (-not $present) { $missing += $dom }
+        if ($idx -ge 0) {
+            $known = @{}
+            foreach ($d in $AllListDomains) { $known[$d.ToLower()] = $true }
+            $kept = New-Object System.Collections.Generic.List[string]
+            for ($i = 0; $i -lt $idx; $i++) { $kept.Add($oldLines[$i]) }
+            for ($i = $idx; $i -lt $oldLines.Count; $i++) {
+                $t = $oldLines[$i].Trim()
+                if ($t -eq '' -or $t.StartsWith('#')) { continue }
+                if ($known.ContainsKey($t.ToLower())) { continue }
+                $kept.Add($oldLines[$i])   # чужие строки не трогаем
+            }
+            [IO.File]::WriteAllLines($oldList, $kept)
+            Write-Log 'list-general.txt: наш старый авто-блок убран (домены теперь в list-general-user.txt)'
+        }
+    }
+
+    # 2) наши домены в list-general-user.txt (идемпотентно)
+    $userList = Join-Path $listsDir 'list-general-user.txt'
+    $lines = @()
+    if (Test-Path -LiteralPath $userList) {
+        $lines = [IO.File]::ReadAllLines($userList)
+    }
+    $have = @{}
+    foreach ($l in $lines) { $have[($l.Trim().ToLower())] = $true }
+    $missing = @()
+    foreach ($dom in $AllListDomains) {
+        if (-not $have.ContainsKey($dom.ToLower())) { $missing += $dom }
     }
     if ($missing.Count -gt 0) {
         $add = New-Object System.Collections.Generic.List[string]
         $add.Add('')
         $add.Add('# --- added by spotify_zapret_auto (Spotify + extra sites) ---')
         foreach ($m in $missing) { $add.Add($m) }
-        [IO.File]::AppendAllLines($listFile, $add)
+        [IO.File]::AppendAllLines($userList, $add)
         $preview = ($missing | Select-Object -First 8) -join ', '
         $suffix = ''
         if ($missing.Count -gt 8) { $suffix = ' ...' }
-        Write-Log ('list-general.txt: дописаны домены (' + $missing.Count + ' шт.): ' + $preview + $suffix) 'Green'
+        Write-Log ('list-general-user.txt: дописаны домены (' + $missing.Count + ' шт.): ' + $preview + $suffix) 'Green'
     } else {
-        Write-Log 'list-general.txt: все домены (Spotify + доп. сайты) уже на месте'
+        Write-Log 'list-general-user.txt: все домены (Spotify + доп. сайты) уже на месте'
     }
 }
 
-# ============ СПИСКИ ДОМЕНОВ ДЛЯ list-general.txt ============
+function Get-ArgSignature([string]$argsLine) {
+    # Сигнатура стратегии winws: имена параметров --dpi-desync*/фейков/сплитов,
+    # для .bin-файлов - только имя файла (%переменные% и пути выбрасываются,
+    # --wf-* и --filter-* пропускаются - они зависят от GameFilter).
+    $sig = @()
+    foreach ($t in ($argsLine -split '\s+')) {
+        if (-not $t) { continue }
+        $t = [regex]::Replace($t, '%[^%]*%', '')      # %BIN%, %LISTS%, %GameFilterTCP%...
+        if (-not $t -or $t -eq '=') { continue }
+        if ($t -like '--wf-tcp=*' -or $t -like '--wf-udp=*') { continue }
+        if ($t -like '--filter-tcp=*' -or $t -like '--filter-udp=*') { continue }
+        if ($t -like '--hostlist="*' -or $t -like '--hostlist-exclude*' -or $t -like '--ipset*') { continue }
+        if ($t -eq '--new') { $sig += 'new'; continue }
+        $name = ($t -split '=', 2)[0].Trim('"').ToLower()
+        $val  = ''
+        if ($t.Contains('=')) { $val = ($t -split '=', 2)[1] }
+        $bins = [regex]::Matches($t, '([^\\/\s"]+\.bin)') | ForEach-Object { $_.Groups[1].Value.ToLower() }
+        if ($bins) {
+            # .bin-фейк: и имя параметра, и только имя файла (пути различаются)
+            $sig += ($name + '(' + ($bins -join ',') + ')')
+            continue
+        }
+        if ($val -and -not $val.Contains('%') -and -not $val.Contains('\') -and -not $val.Contains('/')) {
+            $sig += ($name + '=' + $val.Trim('"').ToLower())
+        } else {
+            $sig += $name
+        }
+    }
+    return ($sig -join ' ')
+}
+
+function Find-BestBat([string]$savedArgs) {
+    # Ищем bat-ник с той же стратегией, что была у запущенного winws.exe.
+    if (-not $savedArgs) { return $null }
+    $savedSig = Get-ArgSignature $savedArgs
+    if (-not $savedSig) { return $null }
+    $matches2 = @()
+    $bats = Get-ChildItem -LiteralPath $ZapretDir -Filter '*.bat' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '^service' -and $_.Name -notmatch 'update|spotify' }
+    foreach ($b in $bats) {
+        try { $text = [IO.File]::ReadAllText($b.FullName, [Text.Encoding]::UTF8) } catch { continue }
+        if ($text -notmatch 'winws\.exe') { continue }
+        $joined = $text -replace ('\^' + "`r`n"), ' ' -replace ('\^' + "`n"), ' '
+        $m = [regex]::Match($joined, 'winws\.exe"?\s+([^\r\n]+)')
+        if (-not $m.Success) { continue }
+        if ((Get-ArgSignature $m.Groups[1].Value) -eq $savedSig) { $matches2 += $b.FullName }
+    }
+    if ($matches2.Count -eq 0) { return $null }
+    foreach ($b in $matches2) { if ((Split-Path $b -Leaf) -eq 'general.bat') { return $b } }
+    return $matches2[0]
+}
+
+function Invoke-StandardTest {
+    # Стандартный тест zapret-а: "service.bat status_zapret" - ровно то, что
+    # вызывают все варианты bat-ников перед стартом winws: проверка состояния
+    # службы + включение TCP timestamps. Режим неинтерактивный (без меню,
+    # без pause - pause был бы только при РАБОТАЮЩЕЙ службе, а её мы
+    # останавливаем до этого места).
+    $serviceBat = Join-Path $ZapretDir 'service.bat'
+    if (-not (Test-Path -LiteralPath $serviceBat)) { return }
+    try {
+        Write-Log 'Стандартный тест zapret: service.bat status_zapret...'
+        Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'call', ('"' + $serviceBat + '"'), 'status_zapret') -WorkingDirectory $ZapretDir -WindowStyle Hidden -Wait
+    } catch {
+        Write-Log ('service.bat status_zapret не отработал: ' + $_.Exception.Message) 'DarkYellow'
+    }
+}
+
+function Start-ZapretBat([string]$batPath) {
+    # Запуск варианта-батника: он сам вызовет service.bat status_zapret
+    # (стандартный тест) и поднимет winws.exe со своей стратегией.
+    Write-Log ('Запускаю батник: ' + (Split-Path $batPath -Leaf)) 'Green'
+    Start-Process -FilePath $env:ComSpec -ArgumentList @('/d', '/c', 'call', ('"' + $batPath + '"')) -WorkingDirectory $ZapretDir -WindowStyle Hidden
+}
+
+# ============ СПИСКИ ДОМЕНОВ ДЛЯ list-general-user.txt ============
 
 # --- Spotify ---
 # Первые три - "суффиксы" (zapret покрывает ими все поддомены: scdn.co ->
@@ -192,7 +310,7 @@ if ($MySitesFile) {
     }
 }
 
-# Итоговый список для list-general.txt (без повторов)
+# Итоговый список (без повторов)
 $AllListDomains = @($SpotifyListDomains + $ExtraListDomains | Select-Object -Unique)
 
 # ================= ЗАПУСК =================
@@ -208,8 +326,8 @@ if (-not $info) {
 }
 if (-not $info) {
     Write-Log 'GitHub недоступен - zapret не тронут.' 'Yellow'
-    Write-Log '(Домены в list-general.txt всё равно обновлю - они не зависят от GitHub.)'
-    Ensure-CustomList
+    Write-Log '(Домены в list-general-user.txt всё равно обновлю - они не зависят от GitHub.)'
+    Ensure-ManagedLists
     if (-not $Silent) { $null = Read-Host 'Enter - выход' }
     exit 0
 }
@@ -226,14 +344,14 @@ if (-not $Force -and -not $localTag) {
     Write-Log ('Первый запуск: сохранена текущая версия ' + $info.Tag + ', файлы не качались.')
     Write-Log 'Обновления будут ставиться автоматически со СЛЕДУЮЩЕГО релиза.'
     Write-Log 'Обновиться прямо сейчас: force_update.bat' 'Yellow'
-    Ensure-CustomList
+    Ensure-ManagedLists
     if (-not $Silent) { $null = Read-Host 'Enter - выход' }
     exit 0
 }
 
 if (-not $Force -and $localTag -and -not (Test-NewerVersion $info.Tag $localTag)) {
     Write-Log ('Обновление не нужно: установлена ' + $localTag + ', последняя ' + $info.Tag)
-    Ensure-CustomList
+    Ensure-ManagedLists
     if (-not $Silent) { $null = Read-Host 'Enter - выход' }
     exit 0
 }
@@ -242,49 +360,11 @@ $verLine = 'Обновляю zapret: ' + $info.Tag
 if ($localTag) { $verLine = 'Обновляю zapret: ' + $localTag + ' -> ' + $info.Tag }
 Write-Log $verLine 'Green'
 
-# --- 3. останавливаем zapret ---
-$svc = Get-Service -Name 'zapret' -ErrorAction SilentlyContinue
-$svcWasRunning = $false
-if ($svc -and $svc.Status -eq 'Running') {
-    try {
-        Write-Log 'Останавливаю службу zapret...'
-        Stop-Service -Name 'zapret' -Force -ErrorAction Stop
-        $svcWasRunning = $true
-        Start-Sleep -Seconds 2
-    } catch {
-        Write-Log ('Не удалось остановить службу: ' + $_.Exception.Message) 'Yellow'
-    }
-}
-
-$relaunch = @()
-$procs = Get-Process -Name 'winws' -ErrorAction SilentlyContinue
-foreach ($p in $procs) {
-    $cim = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $p.Id) -ErrorAction SilentlyContinue
-    $exe = $null
-    $cl  = ''
-    if ($cim) { $exe = $cim.ExecutablePath; $cl = [string]$cim.CommandLine }
-    if (-not $exe) { $exe = $p.Path }
-    if ($exe -and $exe.StartsWith($RootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        $rest = ''
-        if ($cl.StartsWith('"')) {
-            $idx = $cl.IndexOf('"', 1)
-            if ($idx -gt 0 -and $idx -lt ($cl.Length - 1)) { $rest = $cl.Substring($idx + 1).Trim() }
-        } elseif ($cl.Contains(' ')) {
-            $rest = $cl.Substring($cl.IndexOf(' ') + 1).Trim()
-        }
-        $relaunch += @{ Exe = $exe; Args = $rest }
-        try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
-    }
-}
-if ($relaunch.Count -gt 0) {
-    Write-Log ('Остановлен winws.exe из папки запрета (экземпляров: ' + $relaunch.Count + ').')
-    Start-Sleep -Seconds 1
-}
-
-# --- 4. скачиваем релиз ---
+# --- 3. скачиваем и распаковываем релиз (запрет пока ещё работает) ---
 $ver    = Get-NormalTag $info.Tag
 $tmpZip = Join-Path $env:TEMP ('zapret_update_' + $ver + '.zip')
 $tmpDir = Join-Path $env:TEMP ('zapret_update_' + $ver)
+$src    = $null
 try {
     Write-Log ('Скачиваю: ' + $info.Url)
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -293,51 +373,113 @@ try {
     if ($len -lt 500000) { throw ('скачанный файл слишком мал: ' + $len + ' байт') }
     Write-Log ('Скачано ' + [math]::Round($len / 1MB, 1) + ' МБ.')
 
-    # --- 5. распаковка во временную папку ---
     if (Test-Path -LiteralPath $tmpDir) { Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue }
     Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
     $items = Get-ChildItem -LiteralPath $tmpDir -Force
     $src = $tmpDir
     if ($items.Count -eq 1 -and $items[0].PSIsContainer) { $src = $items[0].FullName }
-
-    # --- 6. копирование с заменой (лишние файлы НЕ удаляются) ---
-    Write-Log 'Копирую файлы с заменой (robocopy)...'
-    $rc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\robocopy.exe') -ArgumentList @(('"' + $src + '"'), ('"' + $ZapretDir + '"'), '/E', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') -Wait -PassThru -WindowStyle Hidden
-    if ($rc.ExitCode -ge 8) { throw ('robocopy завершился с кодом ' + $rc.ExitCode) }
-    Set-Content -LiteralPath $VersionFile -Value $info.Tag -Encoding ASCII
-    Write-Log ('Готово: файлы запрета обновлены до ' + $info.Tag) 'Green'
 } catch {
-    Write-Log ('ОШИБКА обновления: ' + $_.Exception.Message) 'Red'
-    Write-Log 'zapret не изменён (или изменён частично) - повторю при следующем входе.' 'Red'
-} finally {
-    Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Log ('ОШИБКА скачивания/распаковки: ' + $_.Exception.Message) 'Red'
+    Write-Log 'zapret не тронут - повторю при следующем входе.' 'Red'
 }
 
-# --- 7. домены в list-general.txt (и после обновления, и просто так) ---
-Ensure-CustomList
-
-# --- 8. запускаем zapret обратно ---
-if ($svcWasRunning) {
-    try {
-        Start-Service -Name 'zapret' -ErrorAction Stop
-        Write-Log 'Служба zapret запущена снова.' 'Green'
-    } catch {
-        Write-Log 'Служба zapret не запустилась - запусти service.bat из папки запрета от админа.' 'Yellow'
-    }
-}
-foreach ($r in $relaunch) {
-    try {
-        if ($r.Args) {
-            Start-Process -FilePath $r.Exe -ArgumentList $r.Args -WorkingDirectory (Split-Path $r.Exe) -WindowStyle Minimized
-        } else {
-            Start-Process -FilePath $r.Exe -WorkingDirectory (Split-Path $r.Exe) -WindowStyle Minimized
+if ($src) {
+    # --- 4. останавливаем zapret: иначе Windows не заменит файлы запущенного winws.exe ---
+    $svc = Get-Service -Name 'zapret' -ErrorAction SilentlyContinue
+    $svcWasRunning = $false
+    if ($svc -and $svc.Status -eq 'Running') {
+        try {
+            Write-Log 'Останавливаю службу zapret...'
+            Stop-Service -Name 'zapret' -Force -ErrorAction Stop
+            $svcWasRunning = $true
+            Start-Sleep -Seconds 2
+        } catch {
+            Write-Log ('Не удалось остановить службу: ' + $_.Exception.Message) 'Yellow'
         }
-        Write-Log 'winws.exe запущен снова с прежними параметрами.' 'Green'
-    } catch {
-        Write-Log 'Не удалось запустить winws.exe - запусти general.bat вручную.' 'Yellow'
     }
+
+    $relaunch = @()
+    $procs = Get-Process -Name 'winws' -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+        $cim = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $p.Id) -ErrorAction SilentlyContinue
+        $exe = $null
+        $cl  = ''
+        if ($cim) { $exe = $cim.ExecutablePath; $cl = [string]$cim.CommandLine }
+        if (-not $exe) { $exe = $p.Path }
+        if ($exe -and $exe.StartsWith($RootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            $rest = ''
+            if ($cl.StartsWith('"')) {
+                $idx = $cl.IndexOf('"', 1)
+                if ($idx -gt 0 -and $idx -lt ($cl.Length - 1)) { $rest = $cl.Substring($idx + 1).Trim() }
+            } elseif ($cl.Contains(' ')) {
+                $rest = $cl.Substring($cl.IndexOf(' ') + 1).Trim()
+            }
+            $relaunch += @{ Exe = $exe; Args = $rest }
+            try { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } catch { }
+        }
+    }
+    if ($relaunch.Count -gt 0) {
+        Write-Log ('Остановлен winws.exe из папки запрета (экземпляров: ' + $relaunch.Count + ') - файлы разблокированы.')
+        Start-Sleep -Seconds 1
+    }
+
+    # --- 5. копирование с заменой (лишние файлы НЕ удаляются) ---
+    try {
+        Write-Log 'Копирую файлы с заменой (robocopy)...'
+        $rc = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\robocopy.exe') -ArgumentList @(('"' + $src + '"'), ('"' + $ZapretDir + '"'), '/E', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP') -Wait -PassThru -WindowStyle Hidden
+        if ($rc.ExitCode -ge 8) { throw ('robocopy завершился с кодом ' + $rc.ExitCode) }
+        Set-Content -LiteralPath $VersionFile -Value $info.Tag -Encoding ASCII
+        Write-Log ('Готово: файлы запрета обновлены до ' + $info.Tag) 'Green'
+    } catch {
+        Write-Log ('ОШИБКА обновления: ' + $_.Exception.Message) 'Red'
+        Write-Log 'zapret мог обновиться частично - повторю при следующем входе.' 'Red'
+    }
+
+    # --- 6. домены в list-general-user.txt ---
+    Ensure-ManagedLists
+
+    # --- 7. запускаем zapret обратно ---
+    if ($svcWasRunning) {
+        try {
+            Start-Service -Name 'zapret' -ErrorAction Stop
+            Write-Log 'Служба zapret запущена снова.' 'Green'
+        } catch {
+            Write-Log 'Служба zapret не запустилась - запусти service.bat из папки запрета от админа.' 'Yellow'
+        }
+    } elseif ($relaunch.Count -gt 0) {
+        # winws запускали bat-ником: стандартный тест + самый подходящий батник
+        $savedArgs = [string]$relaunch[0].Args
+        $best = Find-BestBat $savedArgs
+        if ($best -or $savedArgs) { Invoke-StandardTest }
+        if ($best) {
+            Start-ZapretBat $best
+            Write-Log ('zapret запущен - стратегия восстановлена из ' + (Split-Path $best -Leaf)) 'Green'
+        } else {
+            # bat с той же стратегией не найден - поднимаем winws с прежними аргументами
+            foreach ($r in $relaunch) {
+                try {
+                    if ($r.Args) {
+                        Start-Process -FilePath $r.Exe -ArgumentList $r.Args -WorkingDirectory (Split-Path $r.Exe) -WindowStyle Minimized
+                    } else {
+                        Start-Process -FilePath $r.Exe -WorkingDirectory (Split-Path $r.Exe) -WindowStyle Minimized
+                    }
+                    Write-Log 'winws.exe запущен с прежними параметрами.' 'Green'
+                } catch {
+                    Write-Log 'Не удалось запустить winws.exe - запусти свой general-вариант вручную.' 'Yellow'
+                }
+            }
+        }
+    } else {
+        Write-Log 'До обновления zapret не был запущен - сам не стартую.' 'DarkYellow'
+    }
+} else {
+    # скачать не удалось - списки доменов всё равно обновим
+    Ensure-ManagedLists
 }
+
+# --- 8. чистим временные файлы ---
+Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
 
 if (-not $Silent) { $null = Read-Host 'Enter - выход' }
 exit 0
