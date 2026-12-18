@@ -9,7 +9,7 @@ rem    - papku ustanovki (put iz settings.txt, naprimer Desktop\Discord)
 rem    - sostoyanie v C:\ProgramData\SpotifyZapretAuto (versiya + log)
 rem  Posle etogo: dvoynoy klik po install_zapret.bat = chistyy test
 rem  "odna knopka". Papku paketa (gde lezhat eti skripty) ne trezaet.
-rem  Versiya paketa: 1.5
+rem  Versiya paketa: 2.0
 rem ================================================================
 setlocal enableextensions
 

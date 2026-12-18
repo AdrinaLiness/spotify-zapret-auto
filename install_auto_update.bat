@@ -6,7 +6,7 @@ rem  The zapret folder is taken from settings.txt, otherwise found
 rem  automatically, otherwise you TYPE it here.
 rem  Scripts are copied into the zapret folder: <zapret>\_spotify_auto
 rem  Replaces old scheduled tasks.
-rem  Package version: 1.3
+rem  Package version: 2.0
 rem ================================================================
 setlocal
 net session >nul 2>&1
@@ -50,6 +50,9 @@ copy /Y "%~dp0update_spotify_hosts.ps1" "%DEST%\" >nul
 copy /Y "%~dp0run_update.bat" "%DEST%\" >nul
 copy /Y "%~dp0set_folder.ps1" "%DEST%\" >nul
 copy /Y "%~dp0change_folder.bat" "%DEST%\" >nul
+copy /Y "%~dp0force_update.bat" "%DEST%\" >nul
+copy /Y "%~dp0check_self_update.ps1" "%DEST%\" >nul
+copy /Y "%~dp0check_update.bat" "%DEST%\" >nul
 rem settings.txt: do NOT overwrite if it already exists there
 if not exist "%DEST%\settings.txt" (
     > "%DEST%\settings.txt" echo # Put k papke zapreta (smenit: change_folder.bat)
@@ -74,9 +77,12 @@ echo        2. Obnovlyayutsya IP v hosts dlya Spotify.
 echo        3. Dopolnyayutsya domeny v list-general-user.txt:
 echo           Spotify (oblozhki) + dop. sayty iz my_sites.txt
 echo           (X/Twitter, Instagram i drugie).
+echo        4. Proveryaetsya obnovlenie PAKETA na GitHub (AdrinaLiness):
+echo           est novaya versiya - obnovit tolko skripty paketa.
 echo.
 echo      Svoi sayty:       %DEST%\my_sites.txt
 echo      Smenit papku:     change_folder.bat (ili pravka settings.txt)
+echo      Proverit paket:   check_update.bat
 echo      Udality avtopusk: remove_auto_update.bat
 echo.
 echo ===== Pervyy zapusk (proverka i fix pryamo seychas) =====

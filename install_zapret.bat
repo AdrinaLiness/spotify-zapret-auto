@@ -15,7 +15,7 @@ rem       primer:  C:\Users\Admin\Desktop\Discord
 rem       (esli ne vpisat - postavit v %USERPROFILE%\Desktop\Discord)
 rem    2. Dvoynoy klik po install_zapret.bat -> podtverdi Zapros
 rem       Windows -> zhdii, vse sdelalos samo.
-rem  Nuzhen internet. Versiya paketa: 1.7
+rem  Nuzhen internet. Versiya paketa: 2.0
 rem ================================================================
 setlocal enableextensions
 
@@ -38,6 +38,7 @@ set "PKGDIR=%TEMP%\zapret_installer_pkg"
 if exist "%PKGZIP%" del /q "%PKGZIP%" >nul 2>&1
 if exist "%PKGDIR%" rmdir /s /q "%PKGDIR%" >nul 2>&1
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://github.com/AdrinaLiness/spotify-zapret-auto/releases/latest/download/spotify_zapret_auto.zip' -OutFile (Join-Path $env:TEMP 'spotify_zapret_auto_pkg.zip') -UseBasicParsing"
+if not exist "%PKGZIP%" powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://codeload.github.com/AdrinaLiness/spotify-zapret-auto/zip/refs/heads/main' -OutFile (Join-Path $env:TEMP 'spotify_zapret_auto_pkg.zip') -UseBasicParsing"
 if not exist "%PKGZIP%" goto :nofetch
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -Force -LiteralPath (Join-Path $env:TEMP 'spotify_zapret_auto_pkg.zip') -DestinationPath (Join-Path $env:TEMP 'zapret_installer_pkg')"
 if exist "%PKGDIR%\install_zapret.ps1" set "PS1=%PKGDIR%\install_zapret.ps1"
